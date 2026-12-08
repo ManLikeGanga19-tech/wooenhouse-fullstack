@@ -61,6 +61,22 @@ public class MailboxSyncService(
             .ToList();
         if (accounts.Count == 0) return;
 
+        if (cfg.Value.UsesResend)
+        {
+            // Mail arrives by webhook; this poll backfills anything it missed.
+            // One poll covers every account, so a per-account request widens to all.
+            try
+            {
+                using var scope = services.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<IResendInboxService>().PollAsync(ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Resend inbox poll failed");
+            }
+            return;
+        }
+
         logger.LogInformation("Starting mailbox sync for {Count} accounts", accounts.Count);
 
         // Sync accounts sequentially to avoid hammering the IMAP server

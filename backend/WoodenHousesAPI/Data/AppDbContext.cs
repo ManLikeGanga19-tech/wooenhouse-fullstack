@@ -174,6 +174,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // Dedup index: one row per (account, IMAP folder, uid). Rows not yet on
             // the server have a null Uid, which Postgres treats as distinct.
             e.HasIndex(i => new { i.AccountEmail, i.FolderPath, i.Uid }).IsUnique();
+            // Dedup index for mail received through Resend: the webhook and the
+            // backfill poll can both see the same message.
+            e.HasIndex(i => new { i.AccountEmail, i.ExternalId }).IsUnique();
             e.HasIndex(i => new { i.AccountEmail, i.Folder });
             e.HasIndex(i => i.ReceivedAt);
             e.HasIndex(i => i.AccountEmail);
