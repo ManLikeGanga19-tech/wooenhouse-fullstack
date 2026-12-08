@@ -38,7 +38,8 @@ public class AdminMailboxController(
                     a.Email,
                     a.DisplayName,
                     a.Color,
-                    HasPassword   = !string.IsNullOrWhiteSpace(a.Password),
+                    // Resend-received mailboxes need no per-account login
+                    HasPassword   = cfg.Value.UsesResend || !string.IsNullOrWhiteSpace(a.Password),
                     LastSyncedAt  = st?.LastSuccessAt,
                     LastAttemptAt = st?.LastAttemptAt,
                     SyncError     = st?.LastError,

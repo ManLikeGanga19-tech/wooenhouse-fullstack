@@ -2,6 +2,19 @@ namespace WoodenHousesAPI.Services;
 
 public class MailboxConfig
 {
+    public const string ProviderImap   = "imap";
+    public const string ProviderResend = "resend";
+
+    // Where incoming mail lives. "resend": MX points at Resend; mail arrives by
+    // webhook (plus a backfill poll) and the dashboard is the mailbox — there is
+    // no IMAP server to sync with. "imap": the cPanel mailboxes are synced both ways.
+    public string              Provider             { get; set; } = ProviderImap;
+    public bool                UsesResend => Provider.Equals(ProviderResend, StringComparison.OrdinalIgnoreCase);
+    // Resend mode: mailbox that receives mail sent to an address that isn't one
+    // of the accounts below (e.g. hello@). Empty = the first account.
+    public string              FallbackAccount      { get; set; } = string.Empty;
+    // Resend mode: how far back the very first backfill reaches.
+    public int                 ResendBackfillDays   { get; set; } = 30;
     public string              ImapHost             { get; set; } = string.Empty;
     public int                 ImapPort             { get; set; } = 993;
     public int                 SyncIntervalSeconds  { get; set; } = 30;

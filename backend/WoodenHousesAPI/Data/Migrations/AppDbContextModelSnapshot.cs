@@ -441,6 +441,9 @@ namespace WoodenHousesAPI.Data.Migrations
                     b.Property<string>("CcAddresses")
                         .HasColumnType("text");
 
+                    b.Property<string>("ExternalId")
+                        .HasColumnType("text");
+
                     b.Property<string>("Folder")
                         .IsRequired()
                         .HasColumnType("text");
@@ -508,6 +511,9 @@ namespace WoodenHousesAPI.Data.Migrations
                     b.HasIndex("AccountEmail");
 
                     b.HasIndex("ReceivedAt");
+
+                    b.HasIndex("AccountEmail", "ExternalId")
+                        .IsUnique();
 
                     b.HasIndex("AccountEmail", "Folder");
 

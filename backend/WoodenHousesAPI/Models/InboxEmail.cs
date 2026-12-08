@@ -8,6 +8,7 @@ public class InboxEmail
     public string   FolderPath    { get; set; } = string.Empty; // real IMAP folder, e.g. "INBOX.Sent" or "Sent Items"
     public long?    Uid           { get; set; }                 // IMAP UID within FolderPath; null = not on the server yet
     public string   MessageId     { get; set; } = string.Empty; // RFC 2822 Message-ID header
+    public string?  ExternalId    { get; set; }                 // Resend received-email id; null for IMAP / dashboard rows
     public string   Subject       { get; set; } = string.Empty;
     public string   FromAddress   { get; set; } = string.Empty;
     public string   FromName      { get; set; } = string.Empty;

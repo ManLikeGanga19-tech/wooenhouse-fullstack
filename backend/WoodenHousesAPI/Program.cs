@@ -257,7 +257,14 @@ try
     // ─── Mailbox (IMAP) ───────────────────────────────────────────────────────
     builder.Services.Configure<MailboxConfig>(
         builder.Configuration.GetSection("Mailboxes"));
-    builder.Services.AddScoped<IImapService, ImapService>();
+    // Resend mode: MX points at Resend, mail comes in by webhook and the
+    // dashboard DB is the mailbox. IMAP mode: two-way sync with cPanel.
+    var mailboxProvider = builder.Configuration["Mailboxes:Provider"] ?? MailboxConfig.ProviderImap;
+    if (mailboxProvider.Equals(MailboxConfig.ProviderResend, StringComparison.OrdinalIgnoreCase))
+        builder.Services.AddScoped<IImapService, LocalMailStore>();
+    else
+        builder.Services.AddScoped<IImapService, ImapService>();
+    builder.Services.AddHttpClient<IResendInboxService, ResendInboxService>(c => c.Timeout = TimeSpan.FromSeconds(30));
     builder.Services.AddSingleton<MailboxSyncService>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<MailboxSyncService>());
 
