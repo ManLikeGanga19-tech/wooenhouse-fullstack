@@ -32,6 +32,7 @@ public class ResendInboxService(
     AppDbContext            db,
     IOptions<MailboxConfig> cfg,
     IConfiguration          config,
+    MailboxEvents           events,
     ILogger<ResendInboxService> logger) : IResendInboxService
 {
     private const string ApiBase = "https://api.resend.com";
@@ -63,6 +64,9 @@ public class ResendInboxService(
             db.ChangeTracker.Clear();
             return 0;
         }
+
+        foreach (var account in rows.Select(r => r.AccountEmail).Distinct())
+            events.Publish(account);
 
         logger.LogInformation("Received email {Id} filed for {Accounts}",
             Clean(emailId), string.Join(", ", rows.Select(r => MaskEmail(r.AccountEmail))));

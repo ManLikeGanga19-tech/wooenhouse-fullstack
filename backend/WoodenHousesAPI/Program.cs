@@ -264,6 +264,7 @@ try
         builder.Services.AddScoped<IImapService, LocalMailStore>();
     else
         builder.Services.AddScoped<IImapService, ImapService>();
+    builder.Services.AddSingleton<MailboxEvents>();
     builder.Services.AddHttpClient<IResendInboxService, ResendInboxService>(c => c.Timeout = TimeSpan.FromSeconds(30));
     builder.Services.AddSingleton<MailboxSyncService>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<MailboxSyncService>());

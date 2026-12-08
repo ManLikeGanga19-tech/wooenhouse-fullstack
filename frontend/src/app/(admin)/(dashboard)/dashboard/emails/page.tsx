@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, useRef } from "react"
 import {
     Mail, Inbox, Send, FileText, Trash2, AlertOctagon, Star, Paperclip,
     RefreshCw, Pen, Reply, ArrowLeft, ChevronRight, Search, X,
@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner"
 import { format, formatDistanceToNow } from "date-fns"
 import { cn } from "@/lib/utils"
+import { splitAddresses, isEmailAddress } from "@/lib/email-address"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -55,17 +56,24 @@ function ComposeModal({
     const [sending, setSending] = useState(false)
 
     const handleSend = async () => {
-        if (!to.trim() || !subject.trim()) {
+        const toList = splitAddresses(to)
+        const ccList = splitAddresses(cc)
+        if (toList.length === 0 || !subject.trim()) {
             toast.error("To and Subject are required")
+            return
+        }
+        const bad = [...toList, ...ccList].filter(a => !isEmailAddress(a))
+        if (bad.length > 0) {
+            toast.error(`Not a valid email address: ${bad.join(", ")}`)
             return
         }
         setSending(true)
         try {
             await api.admin.mailbox.compose({
                 from,
-                to:      to.trim(),
+                to:      toList.join(", "),
                 subject: subject.trim(),
-                cc:      cc.trim() || undefined,
+                cc:      ccList.length > 0 ? ccList.join(", ") : undefined,
                 body:    body.trim() || undefined,
                 inReplyTo: replyTo?.messageId,
             })
@@ -439,6 +447,50 @@ function MailboxTab() {
         }, REFRESH_MS)
         return () => clearInterval(id)
     }, [activeAcct, activeFolder, page, search, loadEmails, loadCounts, loadAccounts])
+
+    // Real time: the server pushes "mail" the moment the webhook files a
+    // message, so the list updates in seconds instead of on the next timer tick.
+    // The timer above stays as a fallback if the stream is down.
+    const view = useRef({ activeAcct, activeFolder, page, search, accounts })
+    view.current = { activeAcct, activeFolder, page, search, accounts }
+
+    useEffect(() => {
+        if (typeof EventSource === "undefined") return
+        let source: EventSource | null = null
+        let retry: ReturnType<typeof setTimeout> | undefined
+        let closed = false
+
+        const open = () => {
+            source = new EventSource(api.admin.mailbox.streamUrl(), { withCredentials: true })
+            source.addEventListener("mail", (ev) => {
+                let account = ""
+                try { account = JSON.parse((ev as MessageEvent).data).account ?? "" } catch { /* ignore */ }
+                const v = view.current
+                if (account.toLowerCase() === v.activeAcct.toLowerCase()) {
+                    loadEmails(v.activeAcct, v.activeFolder, v.page, v.search, true)
+                    loadCounts(v.activeAcct)
+                }
+                const name = v.accounts.find(a => a.email.toLowerCase() === account.toLowerCase())?.displayName
+                toast.info(name ? `New email in ${name}` : "New email")
+            })
+            // EventSource retries dropped connections itself, but gives up after
+            // a non-200 (e.g. an expired login) — reopen it after a pause; the
+            // fallback poll refreshes the session meanwhile.
+            source.onerror = () => {
+                if (source?.readyState === EventSource.CLOSED && !closed) {
+                    source.close()
+                    retry = setTimeout(open, 15_000)
+                }
+            }
+        }
+        open()
+
+        return () => {
+            closed = true
+            clearTimeout(retry)
+            source?.close()
+        }
+    }, [loadEmails, loadCounts])
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault()
