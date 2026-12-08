@@ -19,8 +19,54 @@ public class AdminMailboxController(
     IImapService            imap,
     MailboxSyncService      syncService,
     IEmailService           email,
+    MailboxEvents           events,
     ILogger<AdminMailboxController> logger) : ControllerBase
 {
+    private static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(20);
+
+    // ── GET /api/admin/mailbox/stream ────────────────────────────────────────
+    // Server-sent events: "mail" with the account that just received something.
+    // Heartbeats keep Cloudflare (100s idle limit) and Caddy from closing it;
+    // the browser's EventSource reconnects by itself if it drops.
+    [HttpGet("stream")]
+    public async Task Stream(CancellationToken ct)
+    {
+        Response.Headers.ContentType  = "text/event-stream";
+        Response.Headers.CacheControl = "no-cache, no-transform";
+        Response.Headers["X-Accel-Buffering"] = "no";
+        HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+
+        using var sub = events.Subscribe();
+        await WriteSse("retry: 5000\n: connected\n\n", ct);
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                wait.CancelAfter(Heartbeat);
+                try
+                {
+                    var account = await sub.Reader.ReadAsync(wait.Token);
+                    var data = System.Text.Json.JsonSerializer.Serialize(new { account });
+                    await WriteSse($"event: mail\ndata: {data}\n\n", ct);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await WriteSse(": ping\n\n", ct);
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* tab closed */ }
+        catch (IOException)                { /* connection dropped */ }
+    }
+
+    private async Task WriteSse(string text, CancellationToken ct)
+    {
+        await Response.WriteAsync(text, ct);
+        await Response.Body.FlushAsync(ct);
+    }
+
     // ── GET /api/admin/mailbox/accounts ──────────────────────────────────────
     [HttpGet("accounts")]
     public async Task<IActionResult> GetAccounts()
@@ -219,6 +265,15 @@ public class AdminMailboxController(
         if (fromAccount is null)
             return BadRequest(new { error = "Unknown from address" });
 
+        if (EmailAddresses.Split(req.To).Count == 0)
+            return BadRequest(new { error = "Add at least one recipient" });
+        var badTo = EmailAddresses.Invalid(req.To);
+        if (badTo.Count > 0)
+            return BadRequest(new { error = $"Invalid To address: {string.Join(", ", badTo)}" });
+        var badCc = EmailAddresses.Invalid(req.Cc);
+        if (badCc.Count > 0)
+            return BadRequest(new { error = $"Invalid CC address: {string.Join(", ", badCc)}" });
+
         try
         {
             var htmlBody = req.HtmlBody ?? WrapPlainText(req.Body ?? "");
@@ -262,10 +317,17 @@ public class AdminMailboxController(
 
             return Ok(new { message = "Email sent", id = sent.Id });
         }
+        catch (Resend.ResendException ex) when (ex.StatusCode is { } code && (int)code is >= 400 and < 500 && (int)code != 429)
+        {
+            // Resend refused the message itself (bad address, unverified domain…):
+            // the sender can fix it, so say what's wrong instead of a server error
+            logger.LogWarning("Resend rejected compose from {From}: {Msg}", MaskEmail(req.From), Clean(ex.Message));
+            return BadRequest(new { error = $"Resend rejected the email: {ex.Message}" });
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to send compose email from {From} to {To}", MaskEmail(req.From), MaskEmail(req.To));
-            return StatusCode(500, new { error = ex.Message });
+            return StatusCode(502, new { error = "Couldn't send the email right now — please try again" });
         }
     }
 
@@ -279,8 +341,8 @@ public class AdminMailboxController(
             Body      = new BodyBuilder { HtmlBody = htmlBody, TextBody = req.Body }.ToMessageBody(),
         };
         msg.From.Add(new MailboxAddress(displayName, req.From));
-        msg.To.AddRange(InternetAddressList.Parse(req.To));
-        if (!string.IsNullOrWhiteSpace(req.Cc))        msg.Cc.AddRange(InternetAddressList.Parse(req.Cc));
+        msg.To.AddRange(EmailAddresses.Split(req.To).Select(MailboxAddress.Parse));
+        msg.Cc.AddRange(EmailAddresses.Split(req.Cc).Select(MailboxAddress.Parse));
         if (!string.IsNullOrWhiteSpace(req.InReplyTo)) msg.InReplyTo = req.InReplyTo;
         return msg;
     }

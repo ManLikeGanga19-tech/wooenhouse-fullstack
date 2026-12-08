@@ -1,6 +1,6 @@
 import axios, { AxiosError, type AxiosInstance } from "axios";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000";
 
 /**
  * Shared axios instance for all API calls.
@@ -27,7 +27,7 @@ apiClient.interceptors.request.use(
 // ─── Response interceptor ────────────────────────────────────────────────────
 apiClient.interceptors.response.use(
   (response) => response,
-  (error: AxiosError<{ message?: string }>) => {
+  (error: AxiosError<{ message?: string; error?: string }>) => {
     // Session expired or not authenticated
     if (error.response?.status === 401 && typeof window !== "undefined") {
       // Only redirect if we're on an admin page
@@ -37,8 +37,10 @@ apiClient.interceptors.response.use(
     }
 
     // Normalize error message
+    // Endpoints answer with either { message } or { error }
     const message =
       error.response?.data?.message ??
+      error.response?.data?.error ??
       error.message ??
       "An unexpected error occurred.";
 
@@ -257,6 +259,8 @@ export const api = {
         apiClient.delete(`/api/admin/mailbox/emails/${id}`),
       getCounts: (account: string) =>
         apiClient.get<MailboxFolderCount[]>("/api/admin/mailbox/counts", { params: { account } }),
+      // Server-sent events; open with new EventSource(url, { withCredentials: true })
+      streamUrl: () => `${API_URL}/api/admin/mailbox/stream`,
       sync: (account?: string) =>
         apiClient.post<{ message: string }>("/api/admin/mailbox/sync", null, { params: { account } }),
       compose: (data: ComposeEmailData) =>

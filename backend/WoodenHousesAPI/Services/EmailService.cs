@@ -418,11 +418,19 @@ public class EmailService(
     {
         logger.LogInformation("[EMAIL] Compose → {To} | {Subject}", MaskEmail(toEmail), Clean(subject));
 
-        var msg = Build(fromAddress, fromDisplay, toEmail, subject, htmlBody);
-        if (cc is not null)
+        // Resend wants one entry per recipient; the form sends comma-separated lists
+        var msg = new EmailMessage
+        {
+            From     = $"{fromDisplay} <{fromAddress}>",
+            Subject  = subject,
+            HtmlBody = htmlBody,
+        };
+        foreach (var addr in EmailAddresses.Split(toEmail)) msg.To.Add(addr);
+        var ccList = EmailAddresses.Split(cc);
+        if (ccList.Count > 0)
         {
             msg.Cc = new Resend.EmailAddressList();
-            msg.Cc.Add(cc);
+            foreach (var addr in ccList) msg.Cc.Add(addr);
         }
         if (inReplyTo is not null)
         {
@@ -432,6 +440,7 @@ public class EmailService(
 
         string status = "sent";
         string? error = null;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
 
         try
         {
@@ -440,8 +449,9 @@ public class EmailService(
         }
         catch (Exception ex)
         {
-            status = "failed";
-            error  = ex.Message;
+            status  = "failed";
+            error   = ex.Message;
+            failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
             logger.LogError(ex, "[EMAIL] Compose FAILED → {To} | {Error}", MaskEmail(toEmail), Clean(ex.Message));
         }
 
@@ -466,8 +476,9 @@ public class EmailService(
             logger.LogWarning(ex, "[EMAIL] Could not persist compose log → {To}", MaskEmail(toEmail));
         }
 
-        if (status == "failed")
-            throw new InvalidOperationException(error ?? "Email delivery failed");
+        // Rethrow the original so callers can tell Resend rejecting the
+        // message (a 4xx, e.g. a bad address) from an outage
+        failure?.Throw();
     }
 
     public async Task SendAdminReportAsync(string toEmail, string subject, string htmlBody)
