@@ -263,8 +263,22 @@ export const api = {
       streamUrl: () => `${API_URL}/api/admin/mailbox/stream`,
       sync: (account?: string) =>
         apiClient.post<{ message: string }>("/api/admin/mailbox/sync", null, { params: { account } }),
-      compose: (data: ComposeEmailData) =>
-        apiClient.post<{ message: string; id: string }>("/api/admin/mailbox/compose", data),
+      // Multipart so files can go with the message; the API refuses zips/archives.
+      compose: (data: ComposeEmailData, onProgress?: (pct: number) => void) => {
+        const fd = new FormData()
+        for (const [key, value] of Object.entries(data)) {
+          if (key === "attachments" || value === undefined || value === null) continue
+          fd.append(key, String(value))
+        }
+        for (const file of data.attachments ?? []) fd.append("attachments", file, file.name)
+        return apiClient.post<{ message: string; id: string }>("/api/admin/mailbox/compose", fd, {
+          headers: { "Content-Type": "multipart/form-data" },
+          timeout: 120_000, // uploading attachments over a slow line takes a while
+          onUploadProgress: (e) => {
+            if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100))
+          },
+        })
+      },
     },
 
   },
@@ -657,6 +671,7 @@ export interface ComposeEmailData {
   body?:      string;
   htmlBody?:  string;
   inReplyTo?: string;
+  attachments?: File[];
 }
 
 export interface AgentHealth {

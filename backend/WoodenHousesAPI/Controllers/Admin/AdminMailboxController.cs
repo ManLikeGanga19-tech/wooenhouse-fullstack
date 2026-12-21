@@ -257,8 +257,12 @@ public class AdminMailboxController(
     }
 
     // ── POST /api/admin/mailbox/compose ──────────────────────────────────────
+    // Multipart form: the fields below plus any number of "attachments" files.
     [HttpPost("compose")]
-    public async Task<IActionResult> Compose([FromBody] ComposeEmailRequest req)
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(ComposeBodyLimit)]
+    [RequestFormLimits(MultipartBodyLengthLimit = ComposeBodyLimit)]
+    public async Task<IActionResult> Compose([FromForm] ComposeEmailRequest req, CancellationToken ct)
     {
         // Validate the from account exists
         var fromAccount = cfg.Value.Accounts.FirstOrDefault(a => a.Email == req.From);
@@ -274,10 +278,14 @@ public class AdminMailboxController(
         if (badCc.Count > 0)
             return BadRequest(new { error = $"Invalid CC address: {string.Join(", ", badCc)}" });
 
+        var (attachments, attachError) = await ReadAttachmentsAsync(req.Attachments, ct);
+        if (attachError is not null)
+            return BadRequest(new { error = attachError });
+
         try
         {
             var htmlBody = req.HtmlBody ?? WrapPlainText(req.Body ?? "");
-            await email.ComposeEmailAsync(req.From, fromAccount.DisplayName, req.To, req.Subject, htmlBody, req.Cc, req.InReplyTo);
+            await email.ComposeEmailAsync(req.From, fromAccount.DisplayName, req.To, req.Subject, htmlBody, req.Cc, req.InReplyTo, attachments);
 
             // Resend only delivers the message; also file a copy in the mailbox's
             // Sent folder on the server so it shows in Outlook's Sent Items.
@@ -285,7 +293,7 @@ public class AdminMailboxController(
             (string FolderPath, long? Uid)? appended = null;
             try
             {
-                var copy = BuildSentCopy(req, fromAccount.DisplayName, htmlBody, messageId);
+                var copy = BuildSentCopy(req, fromAccount.DisplayName, htmlBody, messageId, attachments);
                 appended = await imap.AppendSentAsync(fromAccount, copy);
             }
             catch (Exception ex)
@@ -309,8 +317,9 @@ public class AdminMailboxController(
                 CcAddresses  = req.Cc,
                 TextBody     = req.Body,
                 HtmlBody     = htmlBody,
-                IsRead       = true,
-                ReceivedAt   = DateTime.UtcNow,
+                IsRead        = true,
+                HasAttachment = attachments.Count > 0,
+                ReceivedAt    = DateTime.UtcNow,
             };
             db.InboxEmails.Add(sent);
             await db.SaveChangesAsync();
@@ -331,14 +340,53 @@ public class AdminMailboxController(
         }
     }
 
-    private static MimeMessage BuildSentCopy(ComposeEmailRequest req, string displayName, string htmlBody, string messageId)
+    // Headroom over the attachment cap for the form fields and multipart framing
+    private const long ComposeBodyLimit = MailAttachments.MaxTotalBytes + 5L * 1024 * 1024;
+
+    private static async Task<(List<MailAttachment> Files, string? Error)> ReadAttachmentsAsync(
+        List<IFormFile>? files, CancellationToken ct)
     {
+        var result = new List<MailAttachment>();
+        if (files is null || files.Count == 0) return (result, null);
+
+        if (files.Count > MailAttachments.MaxFiles)
+            return (result, $"You can attach at most {MailAttachments.MaxFiles} files");
+        if (files.Sum(f => f.Length) > MailAttachments.MaxTotalBytes)
+            return (result, $"Attachments add up to more than {MailAttachments.MaxTotalBytes / (1024 * 1024)} MB");
+
+        foreach (var file in files)
+        {
+            var name = MailAttachments.FileName(file.FileName);
+            if (file.Length == 0) return (result, $"\"{name}\" is empty");
+
+            using var buffer = new MemoryStream((int)file.Length);
+            await file.CopyToAsync(buffer, ct);
+            var bytes = buffer.ToArray();
+
+            var reason = MailAttachments.Reject(name, bytes.AsSpan(0, Math.Min(bytes.Length, 512)));
+            if (reason is not null) return (result, reason);
+
+            var type = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
+            result.Add(new MailAttachment(name, type, bytes));
+        }
+        return (result, null);
+    }
+
+    private static MimeMessage BuildSentCopy(
+        ComposeEmailRequest req, string displayName, string htmlBody, string messageId,
+        IReadOnlyList<MailAttachment> attachments)
+    {
+        var body = new BodyBuilder { HtmlBody = htmlBody, TextBody = req.Body };
+        foreach (var a in attachments)
+            body.Attachments.Add(a.FileName, a.Content, ContentType.TryParse(a.ContentType, out var ctype)
+                ? ctype : new ContentType("application", "octet-stream"));
+
         var msg = new MimeMessage
         {
             Subject   = req.Subject,
             MessageId = messageId,
             Date      = DateTimeOffset.UtcNow,
-            Body      = new BodyBuilder { HtmlBody = htmlBody, TextBody = req.Body }.ToMessageBody(),
+            Body      = body.ToMessageBody(),
         };
         msg.From.Add(new MailboxAddress(displayName, req.From));
         msg.To.AddRange(EmailAddresses.Split(req.To).Select(MailboxAddress.Parse));
@@ -360,4 +408,7 @@ public record ComposeEmailRequest(
     string? Cc       = null,
     string? Body     = null,
     string? HtmlBody = null,
-    string? InReplyTo = null);
+    string? InReplyTo = null)
+{
+    public List<IFormFile>? Attachments { get; init; }
+}

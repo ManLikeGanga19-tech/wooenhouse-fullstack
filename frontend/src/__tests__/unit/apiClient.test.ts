@@ -254,6 +254,24 @@ describe("api.admin.mailbox", () => {
     expect(res.data.id).toBe("new-123");
   });
 
+  it("compose() sends fields and attachments as multipart form data", async () => {
+    mock.onPost("/api/admin/mailbox/compose").reply(config => {
+      const fd = config.data as FormData;
+      expect(fd.get("to")).toBe("client@example.com");
+      expect(fd.get("cc")).toBeNull();
+      expect((fd.getAll("attachments") as File[]).map(f => f.name)).toEqual(["plan.pdf", "site.jpg"]);
+      return [200, { message: "Email sent", id: "new-456" }];
+    });
+
+    const res = await api.admin.mailbox.compose({
+      from:        "info@woodenhouseskenya.com",
+      to:          "client@example.com",
+      subject:     "Plans",
+      attachments: [new File(["x"], "plan.pdf"), new File(["y"], "site.jpg", { type: "image/jpeg" })],
+    });
+    expect(res.data.id).toBe("new-456");
+  });
+
   it("compose() throws on 400 when required fields missing", async () => {
     mock.onPost("/api/admin/mailbox/compose").reply(400, { message: "Required fields missing." });
 
