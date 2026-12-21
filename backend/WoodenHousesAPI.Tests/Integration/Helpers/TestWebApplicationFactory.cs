@@ -240,7 +240,8 @@ internal sealed class NullEmailService : IEmailService
         => Task.CompletedTask;
 
     public Task ComposeEmailAsync(string fromAddress, string fromDisplay, string toEmail, string subject,
-                                  string htmlBody, string? cc = null, string? inReplyTo = null)
+                                  string htmlBody, string? cc = null, string? inReplyTo = null,
+                                  IReadOnlyList<MailAttachment>? attachments = null)
         => Task.CompletedTask;
 
     public Task SendAdminReportAsync(string toEmail, string subject, string htmlBody)

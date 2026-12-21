@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { format, formatDistanceToNow } from "date-fns"
 import { cn } from "@/lib/utils"
 import { splitAddresses, isEmailAddress } from "@/lib/email-address"
+import { addAttachments, formatBytes, MAX_ATTACHMENT_BYTES } from "@/lib/email-attachments"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -54,6 +55,17 @@ function ComposeModal({
     const [subject, setSubject] = useState(replyTo ? `Re: ${replyTo.subject}` : "")
     const [body,    setBody]    = useState("")
     const [sending, setSending] = useState(false)
+    const [files,    setFiles]    = useState<File[]>([])
+    const [progress, setProgress] = useState<number | null>(null)
+    const [dragging, setDragging] = useState(false)
+    const fileInput = useRef<HTMLInputElement>(null)
+
+    const attach = (incoming: FileList | File[] | null) => {
+        if (!incoming || incoming.length === 0) return
+        const { files: next, errors } = addAttachments(files, Array.from(incoming))
+        setFiles(next)
+        errors.forEach(e => toast.error(e))
+    }
 
     const handleSend = async () => {
         const toList = splitAddresses(to)
@@ -76,7 +88,8 @@ function ComposeModal({
                 cc:      ccList.length > 0 ? ccList.join(", ") : undefined,
                 body:    body.trim() || undefined,
                 inReplyTo: replyTo?.messageId,
-            })
+                attachments: files.length > 0 ? files : undefined,
+            }, files.length > 0 ? setProgress : undefined)
             toast.success("Email sent")
             onSent()
             onClose()
@@ -84,12 +97,28 @@ function ComposeModal({
             toast.error(err instanceof Error ? err.message : "Failed to send")
         } finally {
             setSending(false)
+            setProgress(null)
         }
     }
 
     return (
         <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/40 p-4 pb-[calc(1rem+env(safe-area-inset-bottom)+56px)] sm:pb-4">
-            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl flex flex-col">
+            <div
+                className={cn(
+                    "bg-white rounded-2xl shadow-2xl w-full max-w-2xl flex flex-col max-h-full relative",
+                    dragging && "ring-2 ring-offset-2 ring-[#8B5E3C]",
+                )}
+                onDragOver={e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true) } }}
+                onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false) }}
+                onDrop={e => { e.preventDefault(); setDragging(false); attach(e.dataTransfer.files) }}
+            >
+                {dragging && (
+                    <div className="absolute inset-0 z-10 rounded-2xl bg-[#8B5E3C]/10 flex items-center justify-center pointer-events-none">
+                        <span className="bg-white rounded-lg px-4 py-2 text-sm font-medium text-[#8B5E3C] shadow">
+                            Drop files to attach
+                        </span>
+                    </div>
+                )}
                 {/* Header */}
                 <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
                     <h2 className="font-semibold text-gray-900">
@@ -100,7 +129,7 @@ function ComposeModal({
                     </button>
                 </div>
 
-                <div className="p-5 space-y-3">
+                <div className="p-5 space-y-3 overflow-y-auto">
                     {/* From */}
                     <div className="flex items-center gap-3">
                         <span className="text-xs text-gray-500 w-14 shrink-0">From</span>
@@ -166,9 +195,46 @@ function ComposeModal({
                         rows={8}
                         className="text-sm resize-none"
                     />
+
+                    {/* Attachments */}
+                    {files.length > 0 && (
+                        <ul className="flex flex-wrap gap-2">
+                            {files.map((f, i) => (
+                                <AttachmentChip
+                                    key={`${f.name}-${f.size}`}
+                                    file={f}
+                                    disabled={sending}
+                                    onRemove={() => setFiles(prev => prev.filter((_, j) => j !== i))}
+                                />
+                            ))}
+                        </ul>
+                    )}
                 </div>
 
-                <div className="flex justify-end gap-2 px-5 py-4 border-t border-gray-100">
+                <div className="flex items-center gap-2 px-5 py-4 border-t border-gray-100">
+                    <input
+                        ref={fileInput}
+                        type="file"
+                        multiple
+                        className="hidden"
+                        onChange={e => { attach(e.target.files); e.target.value = "" }}
+                    />
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className="gap-2"
+                        onClick={() => fileInput.current?.click()}
+                        disabled={sending}
+                        title={`Files and images up to ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB in total — zip files are not allowed`}
+                    >
+                        <Paperclip size={14} /> Attach
+                    </Button>
+                    {files.length > 0 && (
+                        <span className="text-xs text-gray-400 hidden sm:inline">
+                            {files.length} file{files.length === 1 ? "" : "s"} · {formatBytes(files.reduce((n, f) => n + f.size, 0))}
+                        </span>
+                    )}
+                    <div className="flex-1" />
                     <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
                     <Button
                         size="sm"
@@ -178,11 +244,47 @@ function ComposeModal({
                         disabled={sending}
                     >
                         {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                        Send
+                        {sending && progress !== null && progress < 100 ? `Uploading ${progress}%` : "Send"}
                     </Button>
                 </div>
             </div>
         </div>
+    )
+}
+
+function AttachmentChip({ file, disabled, onRemove }: { file: File; disabled: boolean; onRemove: () => void }) {
+    const isImage = file.type.startsWith("image/")
+    const [preview, setPreview] = useState<string | null>(null)
+
+    useEffect(() => {
+        if (!isImage) return
+        const url = URL.createObjectURL(file)
+        setPreview(url)
+        return () => URL.revokeObjectURL(url)
+    }, [file, isImage])
+
+    return (
+        <li className="flex items-center gap-2 max-w-full sm:max-w-[16rem] border border-gray-200 rounded-lg pl-1.5 pr-1 py-1 bg-gray-50">
+            {preview
+                // eslint-disable-next-line @next/next/no-img-element
+                ? <img src={preview} alt="" className="w-8 h-8 rounded object-cover shrink-0" />
+                : <span className="w-8 h-8 rounded bg-white border border-gray-200 flex items-center justify-center shrink-0">
+                      <FileText size={14} className="text-gray-400" />
+                  </span>}
+            <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium text-gray-700 truncate" title={file.name}>{file.name}</span>
+                <span className="block text-[11px] text-gray-400">{formatBytes(file.size)}</span>
+            </span>
+            <button
+                type="button"
+                onClick={onRemove}
+                disabled={disabled}
+                className="p-1 text-gray-400 hover:text-red-500 disabled:opacity-40"
+                aria-label={`Remove ${file.name}`}
+            >
+                <X size={14} />
+            </button>
+        </li>
     )
 }
 

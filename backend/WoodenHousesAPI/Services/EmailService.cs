@@ -414,7 +414,8 @@ public class EmailService(
     public async Task ComposeEmailAsync(
         string fromAddress, string fromDisplay, string toEmail,
         string subject, string htmlBody,
-        string? cc = null, string? inReplyTo = null)
+        string? cc = null, string? inReplyTo = null,
+        IReadOnlyList<MailAttachment>? attachments = null)
     {
         logger.LogInformation("[EMAIL] Compose → {To} | {Subject}", MaskEmail(toEmail), Clean(subject));
 
@@ -436,6 +437,15 @@ public class EmailService(
         {
             msg.Headers ??= new Dictionary<string, string>();
             msg.Headers["In-Reply-To"] = inReplyTo;
+        }
+        if (attachments is { Count: > 0 })
+        {
+            msg.Attachments = attachments.Select(a => new EmailAttachment
+            {
+                Filename    = a.FileName,
+                Content     = a.Content,
+                ContentType = a.ContentType,
+            }).ToList();
         }
 
         string status = "sent";
