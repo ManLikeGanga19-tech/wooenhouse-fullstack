@@ -170,10 +170,12 @@ public class ResendInboxService(
             && att.ValueKind == JsonValueKind.Array
             && att.EnumerateArray().Any(a => Str(a, "content_disposition") != "inline");
 
+        var folder = FailsDmarc(e) ? MailboxFolders.Junk : MailboxFolders.Inbox;
+
         return targets.Select(account => new InboxEmail
         {
             AccountEmail  = account,
-            Folder        = MailboxFolders.Inbox,
+            Folder        = folder,
             FolderPath    = string.Empty,
             Uid           = null,
             ExternalId    = id,
@@ -189,6 +191,30 @@ public class ResendInboxService(
             ReceivedAt    = ParseDate(Str(e, "created_at")) ?? DateTime.UtcNow,
             SyncedAt      = DateTime.UtcNow,
         }).ToList();
+    }
+
+    /// <summary>
+    /// True when the receiving server recorded <c>dmarc=fail</c>: the From domain
+    /// didn't authorise the sender. That is how phishing forges our own address
+    /// ("info@ to info@ — your messages are quarantined"), so it goes to Junk,
+    /// still readable but out of the inbox.
+    /// </summary>
+    public static bool FailsDmarc(JsonElement e)
+    {
+        if (!e.TryGetProperty("headers", out var h) || h.ValueKind != JsonValueKind.Object) return false;
+        foreach (var prop in h.EnumerateObject())
+        {
+            if (!prop.Name.Equals("authentication-results", StringComparison.OrdinalIgnoreCase)) continue;
+            var values = prop.Value.ValueKind switch
+            {
+                JsonValueKind.String => [prop.Value.GetString() ?? ""],
+                JsonValueKind.Array  => prop.Value.EnumerateArray()
+                    .Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString() ?? "").ToList(),
+                _ => new List<string>(),
+            };
+            if (values.Any(v => Regex.IsMatch(v, @"\bdmarc\s*=\s*fail\b", RegexOptions.IgnoreCase))) return true;
+        }
+        return false;
     }
 
     private static (string Address, string Name) ParseFrom(JsonElement e)
