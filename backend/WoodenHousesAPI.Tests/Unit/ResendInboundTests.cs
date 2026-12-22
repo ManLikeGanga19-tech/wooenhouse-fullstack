@@ -131,4 +131,34 @@ public class ResendInboundTests
         row.TextBody.Should().Be("Hello there");
         row.HtmlBody.Should().Contain("<b>there</b>");
     }
+
+    // ─── Spoofed sender ─────────────────────────────────────────────────────
+
+    private static JsonElement WithAuthResults(string headerJson) =>
+        JsonDocument.Parse($$$"""
+        {"id":"spoof-1","from":"info@woodenhouseskenya.com","to":["info@woodenhouseskenya.com"],
+         "subject":"Messages have been blocked","html":"<p>x</p>","created_at":"2026-12-21T20:45:27Z",
+         "headers":{"authentication-results":{{{headerJson}}}}}
+        """).RootElement;
+
+    [Fact]
+    public void Rows_DmarcFail_GoesToJunk()
+    {
+        var e = WithAuthResults("\"receive.forge.rmta.net; spf=softfail smtp.mailfrom=info@woodenhouseskenya.com; dkim=none; dmarc=fail (p=none) header.from=woodenhouseskenya.com\"");
+        ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("junk");
+    }
+
+    [Fact]
+    public void Rows_DmarcFail_InHeaderArray_GoesToJunk()
+    {
+        var e = WithAuthResults("""["mx.example; dmarc=pass", "receive.forge.rmta.net; DMARC=Fail"]""");
+        ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("junk");
+    }
+
+    [Fact]
+    public void Rows_DmarcPass_StaysInInbox()
+    {
+        var e = WithAuthResults("\"receive.forge.rmta.net; spf=pass; dkim=pass; dmarc=pass header.from=example.com\"");
+        ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("inbox");
+    }
 }
