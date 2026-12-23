@@ -163,14 +163,14 @@ public class ResendInboxService(
             targets.Add(fallback);
         }
 
-        var (fromAddress, fromName) = ParseFrom(e);
         var html = NullIfEmpty(Str(e, "html"));
         var text = NullIfEmpty(Str(e, "text")) ?? (html is null ? null : HtmlToText(html));
         var hasAttachment = e.TryGetProperty("attachments", out var att)
             && att.ValueKind == JsonValueKind.Array
             && att.EnumerateArray().Any(a => Str(a, "content_disposition") != "inline");
 
-        var folder = FailsDmarc(e) ? MailboxFolders.Junk : MailboxFolders.Inbox;
+        var (fromAddress, fromName) = ParseFrom(e);
+        var folder = IsPhishing(e, fromAddress, fromName, accounts) ? MailboxFolders.Junk : MailboxFolders.Inbox;
 
         return targets.Select(account => new InboxEmail
         {
@@ -191,6 +191,32 @@ public class ResendInboxService(
             ReceivedAt    = ParseDate(Str(e, "created_at")) ?? DateTime.UtcNow,
             SyncedAt      = DateTime.UtcNow,
         }).ToList();
+    }
+
+    /// <summary>
+    /// Resend does no spam filtering, so the dashboard catches the phishing
+    /// patterns aimed at this business: a forged own address (DMARC fail), our
+    /// name worn as the display name of someone else's address ("Woodenhouseskenya
+    /// via cPanel" &lt;support@elsewhere&gt;), and a From with no real address.
+    /// </summary>
+    public static bool IsPhishing(JsonElement e, string fromAddress, string fromName, IEnumerable<MailboxAccount> accounts)
+    {
+        if (FailsDmarc(e)) return true;
+
+        var at = fromAddress.LastIndexOf('@');
+        if (at <= 0 || at == fromAddress.Length - 1) return true;
+
+        var ownDomains = accounts
+            .Select(a => a.Email.Split('@').LastOrDefault()?.ToLowerInvariant() ?? "")
+            .Where(d => d.Length > 0)
+            .ToHashSet();
+        var senderDomain = fromAddress[(at + 1)..].ToLowerInvariant();
+        if (ownDomains.Contains(senderDomain)) return false;
+
+        var name = Regex.Replace(fromName.ToLowerInvariant(), "[^a-z0-9]", "");
+        return name.Length > 0 && ownDomains
+            .Select(d => Regex.Replace(d.Split('.')[0], "[^a-z0-9]", ""))
+            .Any(brand => brand.Length >= 6 && name.Contains(brand));
     }
 
     /// <summary>
