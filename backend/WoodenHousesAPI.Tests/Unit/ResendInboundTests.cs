@@ -161,4 +161,55 @@ public class ResendInboundTests
         var e = WithAuthResults("\"receive.forge.rmta.net; spf=pass; dkim=pass; dmarc=pass header.from=example.com\"");
         ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("inbox");
     }
+
+    [Fact]
+    public void Rows_CustomerFailingDmarc_StaysInInbox()
+    {
+        // Forwarded or badly set-up customer mail fails DMARC for *their* domain: still a customer.
+        var e = FromHeader("\"\\\"Jane Client\\\" <jane@example.com>\"",
+            "mx; spf=softfail; dkim=none; dmarc=fail (p=none) header.from=example.com");
+        Junk(e).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Rows_OwnAddressPassingDmarc_StaysInInbox()
+    {
+        var e = FromHeader("\"info@woodenhouseskenya.com\"",
+            "mx; spf=pass; dkim=pass; dmarc=pass header.from=woodenhouseskenya.com");
+        Junk(e).Should().BeFalse();
+    }
+
+    private static JsonElement FromHeader(string fromJson, string auth) =>
+        JsonDocument.Parse($$$"""
+        {"id":"p-1","from":"x","to":["info@woodenhouseskenya.com"],"subject":"s","html":"<p>x</p>",
+         "created_at":"2026-12-21T11:35:29Z",
+         "headers":{"from":{{{fromJson}}},"authentication-results":"{{{auth}}}"}}
+        """).RootElement;
+
+    [Fact]
+    public void Rows_OurNameOnAnotherDomain_GoesToJunk()
+    {
+        var e = FromHeader("\"\\\"Woodenhouseskenya  via cPanel\\\" <support@saillingsport.net>\"",
+            "mx; spf=pass; dkim=pass; dmarc=pass header.from=saillingsport.net");
+        ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("junk");
+    }
+
+    [Fact]
+    public void Rows_FromWithoutAddress_GoesToJunk()
+    {
+        var e = FromHeader("\"\\\"NOREPLY\\\" <woodenhouseskenya.com>\"", "mx; spf=none; dkim=none; dmarc=none");
+        Junk(e).Should().BeTrue();
+    }
+
+    private static bool Junk(JsonElement e) => ResendInboxService.BuildRows(e, Cfg).Single().Folder == "junk";
+
+    [Theory]
+    [InlineData("\"Jane Client <jane@example.com>\"")]
+    [InlineData("\"Alex Kamau <alex@letsdrift.co.ke>\"")]
+    [InlineData("\"Wooden Houses Kenya <info@woodenhouseskenya.com>\"")]
+    public void Rows_OrdinarySender_StaysInInbox(string from)
+    {
+        var e = FromHeader(from, "mx; spf=pass; dkim=pass; dmarc=pass");
+        Junk(e).Should().BeFalse();
+    }
 }

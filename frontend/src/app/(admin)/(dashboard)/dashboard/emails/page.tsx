@@ -295,11 +295,14 @@ function EmailDetail({
     onBack,
     onReply,
     onDelete,
+    onNotJunk,
 }: {
     emailId:  string
     onBack:   () => void
     onReply:  (email: MailboxEmailDetail) => void
     onDelete: (id: string) => void
+    /** Set only while viewing Junk: moves the email back to the Inbox. */
+    onNotJunk?: (id: string) => void
 }) {
     const [email,   setEmail]   = useState<MailboxEmailDetail | null>(null)
     const [loading, setLoading] = useState(true)
@@ -334,6 +337,14 @@ function EmailDetail({
                 >
                     <Reply size={14} /> Reply
                 </button>
+                {onNotJunk && (
+                    <button
+                        onClick={() => onNotJunk(email.id)}
+                        className="flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-900 border border-gray-200 rounded-lg px-3 py-1.5 hover:bg-gray-50"
+                    >
+                        <Inbox size={14} /> Not junk
+                    </button>
+                )}
                 <button
                     onClick={() => onDelete(email.id)}
                     className="flex items-center gap-1.5 text-sm text-red-500 hover:text-red-700 border border-red-100 rounded-lg px-3 py-1.5 hover:bg-red-50 ml-auto"
@@ -637,6 +648,19 @@ function MailboxTab() {
         }
     }
 
+    const handleNotJunk = async (id: string) => {
+        try {
+            await api.admin.mailbox.patchEmail(id, { folder: "inbox" })
+            setEmails(prev => prev.filter(e => e.id !== id))
+            setSelectedId(null)
+            setShowDetail(false)
+            loadCounts(activeAcct)
+            toast.success("Moved to Inbox")
+        } catch (err) {
+            toast.error(getApiError(err, "Couldn't move the email"))
+        }
+    }
+
     const getFolderCount = (folder: Folder) =>
         counts.find(c => c.folder === folder)
 
@@ -828,6 +852,7 @@ function MailboxTab() {
                             onBack={() => setShowDetail(false)}
                             onReply={(email) => { setReplyTarget(email); setCompose("new") }}
                             onDelete={handleDelete}
+                            onNotJunk={activeFolder === "junk" ? handleNotJunk : undefined}
                         />
                     ) : (
                         <div className="flex flex-col items-center justify-center h-full text-center text-gray-400 p-8">
