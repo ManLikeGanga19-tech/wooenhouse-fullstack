@@ -280,8 +280,9 @@ public class ResendInboxService(
     /// Resend does no spam filtering, so the dashboard catches the phishing
     /// patterns aimed at this business: a forged own address (DMARC fail on our
     /// domain), our name worn as the display name of someone else's address
-    /// ("Woodenhouseskenya via cPanel" &lt;support@elsewhere&gt;), and a From with
-    /// no real address. A customer's own DMARC result is never held against
+    /// ("Woodenhouseskenya via cPanel" &lt;support@elsewhere&gt;), "cPanel" in the
+    /// sender name from an outside domain, and a From with no real address.
+    /// A customer's own DMARC result is never held against
     /// them: forwarding and badly set-up company DNS make real mail fail it.
     /// </summary>
     public static bool IsPhishing(JsonElement e, string fromAddress, string fromName, IEnumerable<MailboxAccount> accounts)
@@ -294,6 +295,9 @@ public class ResendInboxService(
         if (ownDomains.Contains(senderDomain)) return FailsDmarc(e);
 
         var name = Regex.Replace(fromName.ToLowerInvariant(), "[^a-z0-9]", "");
+        // The business doesn't use cPanel, so "cPanel Support" from an outside
+        // domain is always a fake login-page lure.
+        if (name.Contains("cpanel")) return true;
         return name.Length > 0 && ownDomains
             .Select(d => Regex.Replace(d.Split('.')[0], "[^a-z0-9]", ""))
             .Any(brand => brand.Length >= 6 && name.Contains(brand));

@@ -194,6 +194,15 @@ public class ResendInboundTests
         ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("junk");
     }
 
+    [Theory]
+    [InlineData("\"\\\"CPanel Support\\\" <duaa@grueningretours.com>\"")]
+    [InlineData("\"\\\"c-Panel Admin\\\" <alerts@example.net>\"")]
+    public void Rows_CpanelNameFromOutside_GoesToJunk(string from)
+    {
+        var e = FromHeader(from, "mx; spf=pass; dkim=pass; dmarc=pass header.from=grueningretours.com");
+        Junk(e).Should().BeTrue();
+    }
+
     [Fact]
     public void Rows_FromWithoutAddress_GoesToJunk()
     {
