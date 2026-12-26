@@ -354,6 +354,23 @@ try
         }
     }
 
+    // ─── One-off: re-sort received mail into Inbox / Junk ─────────────────────
+    // `dotnet WoodenHousesAPI.dll --reclassify-junk` lists what would move;
+    // add `--apply` to move it. Exits without starting the web server.
+    if (args.Contains("--reclassify-junk"))
+    {
+        var apply = args.Contains("--apply");
+        using var scope = app.Services.CreateScope();
+        var inbox   = scope.ServiceProvider.GetRequiredService<IResendInboxService>();
+        var changes = await inbox.ReclassifyAsync(apply);
+        foreach (var c in changes)
+            Console.WriteLine($"{c.ReceivedAt:yyyy-MM-dd HH:mm}  {c.FromFolder,-5} -> {c.ToFolder,-5}  {c.From}  |  {c.Subject}");
+        Console.WriteLine(apply
+            ? $"Moved {changes.Count} email(s)."
+            : $"{changes.Count} email(s) would move. Run again with --apply to move them.");
+        return;
+    }
+
     // ─── Middleware Pipeline (ORDER MATTERS) ──────────────────────────────────
 
     // 1. Exception handler — must be first so it catches everything below

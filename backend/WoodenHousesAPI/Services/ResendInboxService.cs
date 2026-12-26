@@ -25,7 +25,16 @@ public interface IResendInboxService
 
     /// <summary>Files every recent received email not yet in the dashboard.</summary>
     Task PollAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Re-checks every received email already in Inbox or Junk against the
+    /// current rules and lists the ones in the wrong folder; moves them only
+    /// when <paramref name="apply"/> is true.
+    /// </summary>
+    Task<IReadOnlyList<Reclassification>> ReclassifyAsync(bool apply, CancellationToken ct = default);
 }
+
+public record Reclassification(string ExternalId, string From, string Subject, DateTime ReceivedAt, string FromFolder, string ToFolder);
 
 public class ResendInboxService(
     HttpClient              http,
@@ -52,6 +61,9 @@ public class ResendInboxService(
         using var doc = await GetJsonAsync($"/emails/receiving/{Uri.EscapeDataString(emailId)}", ct);
         var rows = BuildRows(doc.RootElement, cfg.Value);
         if (rows.Count == 0) return 0;
+
+        if (rows[0].Folder == MailboxFolders.Junk && await IsKnownSenderAsync(rows[0].FromAddress, ct))
+            foreach (var r in rows) r.Folder = MailboxFolders.Inbox;
 
         db.InboxEmails.AddRange(rows);
         try
@@ -134,6 +146,77 @@ public class ResendInboxService(
         }
     }
 
+    // ── One-off cleanup ──────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<Reclassification>> ReclassifyAsync(bool apply, CancellationToken ct = default)
+    {
+        var accounts = cfg.Value.Accounts.Where(a => !string.IsNullOrWhiteSpace(a.Email)).ToList();
+        var groups = (await db.InboxEmails
+                .Where(e => e.ExternalId != null && (e.Folder == MailboxFolders.Inbox || e.Folder == MailboxFolders.Junk))
+                .ToListAsync(ct))
+            .GroupBy(e => e.ExternalId!)
+            .ToList();
+
+        var changes = new List<Reclassification>();
+        foreach (var group in groups)
+        {
+            await Task.Delay(PerRequestDelay, ct);
+            JsonDocument doc;
+            try { doc = await GetJsonAsync($"/emails/receiving/{Uri.EscapeDataString(group.Key)}", ct); }
+            catch (HttpRequestException ex)
+            {
+                // Gone from Resend: leave it where it is rather than guess.
+                logger.LogWarning("Skipped {Id}: {Msg}", Clean(group.Key), Clean(ex.Message));
+                continue;
+            }
+
+            using (doc)
+            {
+                var (fromAddress, fromName) = ParseFrom(doc.RootElement);
+                var target = IsPhishing(doc.RootElement, fromAddress, fromName, accounts)
+                             && !await IsKnownSenderAsync(fromAddress, ct)
+                    ? MailboxFolders.Junk
+                    : MailboxFolders.Inbox;
+
+                foreach (var row in group.Where(r => r.Folder != target))
+                {
+                    changes.Add(new Reclassification(group.Key,
+                        string.IsNullOrEmpty(row.FromName) ? row.FromAddress : $"{row.FromName} <{row.FromAddress}>",
+                        row.Subject, row.ReceivedAt, row.Folder, target));
+                    if (apply) row.Folder = target;
+                }
+            }
+        }
+
+        if (apply && changes.Count > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            foreach (var account in groups.SelectMany(g => g).Select(r => r.AccountEmail).Distinct())
+                events.Publish(account);
+        }
+        return changes;
+    }
+
+    /// <summary>
+    /// Someone the business already deals with: a contact, a quote customer, a
+    /// newsletter subscriber, or anyone we've emailed. Their mail always lands in
+    /// the inbox, whatever the phishing rules say. Our own addresses never count —
+    /// forging those is exactly what the phishing does.
+    /// </summary>
+    private async Task<bool> IsKnownSenderAsync(string address, CancellationToken ct)
+    {
+        var a = address.Trim().ToLowerInvariant();
+        var at = a.LastIndexOf('@');
+        if (at <= 0 || at == a.Length - 1) return false;
+        if (OwnDomains(cfg.Value.Accounts).Contains(a[(at + 1)..])) return false;
+
+        return await db.Contacts.AnyAsync(c => !c.IsSpam && c.Email.ToLower() == a, ct)
+            || await db.Quotes.AnyAsync(q => q.CustomerEmail.ToLower() == a, ct)
+            || await db.NewsletterSubscribers.AnyAsync(s => !s.IsSpam && s.Email.ToLower() == a, ct)
+            || await db.EmailLogs.AnyAsync(l => l.Status == "sent" && l.ToAddress.ToLower() == a, ct)
+            || await db.InboxEmails.AnyAsync(m => m.Folder == MailboxFolders.Sent && m.ToAddresses.ToLower().Contains(a), ct);
+    }
+
     // ── Mapping ──────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -195,29 +278,32 @@ public class ResendInboxService(
 
     /// <summary>
     /// Resend does no spam filtering, so the dashboard catches the phishing
-    /// patterns aimed at this business: a forged own address (DMARC fail), our
-    /// name worn as the display name of someone else's address ("Woodenhouseskenya
-    /// via cPanel" &lt;support@elsewhere&gt;), and a From with no real address.
+    /// patterns aimed at this business: a forged own address (DMARC fail on our
+    /// domain), our name worn as the display name of someone else's address
+    /// ("Woodenhouseskenya via cPanel" &lt;support@elsewhere&gt;), and a From with
+    /// no real address. A customer's own DMARC result is never held against
+    /// them: forwarding and badly set-up company DNS make real mail fail it.
     /// </summary>
     public static bool IsPhishing(JsonElement e, string fromAddress, string fromName, IEnumerable<MailboxAccount> accounts)
     {
-        if (FailsDmarc(e)) return true;
-
         var at = fromAddress.LastIndexOf('@');
         if (at <= 0 || at == fromAddress.Length - 1) return true;
 
-        var ownDomains = accounts
-            .Select(a => a.Email.Split('@').LastOrDefault()?.ToLowerInvariant() ?? "")
-            .Where(d => d.Length > 0)
-            .ToHashSet();
+        var ownDomains = OwnDomains(accounts);
         var senderDomain = fromAddress[(at + 1)..].ToLowerInvariant();
-        if (ownDomains.Contains(senderDomain)) return false;
+        if (ownDomains.Contains(senderDomain)) return FailsDmarc(e);
 
         var name = Regex.Replace(fromName.ToLowerInvariant(), "[^a-z0-9]", "");
         return name.Length > 0 && ownDomains
             .Select(d => Regex.Replace(d.Split('.')[0], "[^a-z0-9]", ""))
             .Any(brand => brand.Length >= 6 && name.Contains(brand));
     }
+
+    private static HashSet<string> OwnDomains(IEnumerable<MailboxAccount> accounts) =>
+        accounts
+            .Select(a => a.Email.Split('@').LastOrDefault()?.Trim().ToLowerInvariant() ?? "")
+            .Where(d => d.Length > 0)
+            .ToHashSet();
 
     /// <summary>
     /// True when the receiving server recorded <c>dmarc=fail</c>: the From domain

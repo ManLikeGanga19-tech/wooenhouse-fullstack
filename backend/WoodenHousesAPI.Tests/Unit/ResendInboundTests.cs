@@ -162,6 +162,23 @@ public class ResendInboundTests
         ResendInboxService.BuildRows(e, Cfg).Single().Folder.Should().Be("inbox");
     }
 
+    [Fact]
+    public void Rows_CustomerFailingDmarc_StaysInInbox()
+    {
+        // Forwarded or badly set-up customer mail fails DMARC for *their* domain: still a customer.
+        var e = FromHeader("\"\\\"Jane Client\\\" <jane@example.com>\"",
+            "mx; spf=softfail; dkim=none; dmarc=fail (p=none) header.from=example.com");
+        Junk(e).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Rows_OwnAddressPassingDmarc_StaysInInbox()
+    {
+        var e = FromHeader("\"info@woodenhouseskenya.com\"",
+            "mx; spf=pass; dkim=pass; dmarc=pass header.from=woodenhouseskenya.com");
+        Junk(e).Should().BeFalse();
+    }
+
     private static JsonElement FromHeader(string fromJson, string auth) =>
         JsonDocument.Parse($$$"""
         {"id":"p-1","from":"x","to":["info@woodenhouseskenya.com"],"subject":"s","html":"<p>x</p>",
